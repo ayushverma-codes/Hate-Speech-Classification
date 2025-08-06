@@ -1,0 +1,1 @@
+D:\Projects\Hate Speech Classification\artifacts\ModelTrainerArtifacts\model.h5

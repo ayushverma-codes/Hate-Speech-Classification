@@ -1,0 +1,858 @@
+//D:\Projects\Hate Speech Classification\components\model_evaluation.py
+import os
+import sys
+import pickle
+import numpy as np
+import pandas as pd
+import keras
+from tensorflow.keras.utils import pad_sequences
+from sklearn.metrics import accuracy_score, confusion_matrix
+
+from logger import logging
+from exception import CustomException
+from constants import *
+from entity.artifact_entity import ModelEvaluationArtifacts, ModelTrainerArtifacts, DataTransformationArtifacts
+from entity.config_entity import ModelEvaluationConfig
+
+
+class ModelEvaluation:
+    def __init__(self, model_evaluation_config: ModelEvaluationConfig,
+                 model_trainer_artifacts: ModelTrainerArtifacts,
+                 data_transformation_artifacts: DataTransformationArtifacts):
+
+        self.model_evaluation_config = model_evaluation_config
+        self.model_trainer_artifacts = model_trainer_artifacts
+        self.data_transformation_artifacts = data_transformation_artifacts
+
+    def evaluate_model(self, model_path, tokenizer, x_test, y_test):
+        try:
+            logging.info(f"Evaluating model at path: {model_path}")
+            model = keras.models.load_model(model_path)
+
+            x_test_sequences = tokenizer.texts_to_sequences(x_test.astype(str))
+            x_test_padded = pad_sequences(x_test_sequences, maxlen=MAX_LEN)
+
+            predictions = model.predict(x_test_padded)
+            predicted_labels = (predictions > 0.5).astype(int).flatten()
+
+            accuracy = accuracy_score(y_test, predicted_labels)
+            logging.info(f"Model at {model_path} achieved accuracy: {accuracy}")
+            logging.info(f"Confusion matrix:\n{confusion_matrix(y_test, predicted_labels)}")
+            return accuracy
+        except Exception as e:
+            raise CustomException(e, sys)
+
+    def initiate_model_evaluation(self) -> ModelEvaluationArtifacts:
+        try:
+            logging.info("Initiating model evaluation...")
+
+            # Load test data
+            x_test = pd.read_csv(self.model_trainer_artifacts.x_test_path, index_col=0)
+            y_test = pd.read_csv(self.model_trainer_artifacts.y_test_path, index_col=0)
+
+            x_test = x_test.squeeze()
+            y_test = y_test.squeeze()
+
+            # Load tokenizer
+            with open('tokenizer.pickle', 'rb') as handle:
+                tokenizer = pickle.load(handle)
+
+            # Evaluate the currently trained model
+            current_model_path = self.model_trainer_artifacts.trained_model_path
+            current_model_accuracy = self.evaluate_model(current_model_path, tokenizer, x_test, y_test)
+
+            # Assume it's the best model for now
+            best_model_path = current_model_path
+            best_model_name = os.path.basename(current_model_path)
+            is_model_accepted = True
+
+            # Save the best model path to file
+            os.makedirs(self.model_evaluation_config.MODEL_EVALUATION_MODEL_DIR, exist_ok=True)
+            with open(self.model_evaluation_config.MODEL_EVALUATION_ARTIFACTS_FILE_PATH, 'w') as f:
+                f.write(best_model_path)
+
+            logging.info(f"Best model selected: {best_model_name} with accuracy: {current_model_accuracy}")
+
+            return is_model_accepted
+
+
+        except Exception as e:
+            raise CustomException(e, sys)
+
+
+//D:\Projects\Hate Speech Classification\components\model_trainer.py
+import os 
+import sys
+import pickle
+import pandas as pd
+from logger import logging
+from constants import *
+from exception import CustomException
+from sklearn.model_selection import train_test_split
+from tensorflow.keras.preprocessing.text import Tokenizer
+from tensorflow.keras.utils import pad_sequences
+from ml.model import ModelArchitecture
+from entity.config_entity import ModelTrainerConfig
+from entity.artifact_entity import ModelTrainerArtifacts,DataTransformationArtifacts
+
+
+class ModelTrainer:
+    def __init__(self,data_transformation_artifacts: DataTransformationArtifacts,
+                model_trainer_config: ModelTrainerConfig):
+
+        self.data_transformation_artifacts = data_transformation_artifacts
+        self.model_trainer_config = model_trainer_config
+
+    
+    def spliting_data(self,csv_path):
+        try:
+            logging.info("Entered the spliting_data function")
+            logging.info("Reading the data")
+            df = pd.read_csv(csv_path, index_col=False)
+            logging.info("Splitting the data into x and y")
+            x = df[TWEET]
+            y = df[CLASS]
+
+            logging.info("Applying train_test_split on the data")
+            x_train,x_test,y_train,y_test = train_test_split(x,y, test_size=0.3,random_state = 42)
+            print(len(x_train),len(y_train))
+            print(len(x_test),len(y_test))
+            print(type(x_train),type(y_train))
+            logging.info("Exited the spliting the data function")
+            return x_train,x_test,y_train,y_test
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def tokenizing(self,x_train):
+        try:
+            logging.info("Applying tokenization on the data")
+            # Handle missing values and ensure all text is string
+            x_train = x_train.fillna("").astype(str)
+            tokenizer = Tokenizer(num_words=self.model_trainer_config.MAX_WORDS)
+            tokenizer.fit_on_texts(x_train)
+            sequences = tokenizer.texts_to_sequences(x_train)
+            logging.info(f"converting text to sequences: {sequences}")
+            sequences_matrix = pad_sequences(sequences,maxlen=self.model_trainer_config.MAX_LEN)
+            logging.info(f" The sequence matrix is: {sequences_matrix}")
+            return sequences_matrix,tokenizer
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+
+    
+    def initiate_model_trainer(self,) -> ModelTrainerArtifacts:
+        logging.info("Entered initiate_model_trainer method of ModelTrainer class")
+
+        """
+        Method Name :   initiate_model_trainer
+        Description :   This function initiates a model trainer steps
+        
+        Output      :   Returns model trainer artifact
+        On Failure  :   Write an exception log and then raise an exception
+        """
+
+        try:
+            logging.info("Entered the initiate_model_trainer function ")
+            x_train,x_test,y_train,y_test = self.spliting_data(csv_path=self.data_transformation_artifacts.transformed_data_path)
+            model_architecture = ModelArchitecture()   
+
+            model = model_architecture.get_model()
+
+
+
+            logging.info(f"Xtrain size is : {x_train.shape}")
+
+            logging.info(f"Xtest size is : {x_test.shape}")
+
+            sequences_matrix,tokenizer =self.tokenizing(x_train)
+
+
+            logging.info("Entered into model training")
+            model.fit(sequences_matrix, y_train, 
+                        batch_size=self.model_trainer_config.BATCH_SIZE, 
+                        epochs = self.model_trainer_config.EPOCH, 
+                        validation_split=self.model_trainer_config.VALIDATION_SPLIT, 
+                        )
+            logging.info("Model training finished")
+            with open('tokenizer.pickle', 'wb') as handle:
+                pickle.dump(tokenizer, handle, protocol=pickle.HIGHEST_PROTOCOL)
+            os.makedirs(self.model_trainer_config.TRAINED_MODEL_DIR,exist_ok=True)
+
+
+
+            logging.info("saving the model")
+            model.save(self.model_trainer_config.TRAINED_MODEL_PATH)
+            x_test.to_csv(self.model_trainer_config.X_TEST_DATA_PATH)
+            y_test.to_csv(self.model_trainer_config.Y_TEST_DATA_PATH)
+
+            x_train.to_csv(self.model_trainer_config.X_TRAIN_DATA_PATH)
+
+            model_trainer_artifacts = ModelTrainerArtifacts(
+                trained_model_path = self.model_trainer_config.TRAINED_MODEL_PATH,
+                x_test_path = self.model_trainer_config.X_TEST_DATA_PATH,
+                y_test_path = self.model_trainer_config.Y_TEST_DATA_PATH)
+            logging.info("Returning the ModelTrainerArtifacts")
+            return model_trainer_artifacts
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+
+//D:\Projects\Hate Speech Classification\ml\model.py
+# Creating model architecture.
+from entity.config_entity import ModelTrainerConfig
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.optimizers import RMSprop
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
+from tensorflow.keras.layers import LSTM,Activation,Dense,Dropout,Input,Embedding,SpatialDropout1D
+from constants import *
+
+class ModelArchitecture:
+
+    def __init__(self):
+        pass
+
+    
+    def get_model(self):
+        model = Sequential([
+        Input(shape=(MAX_LEN,)),                    # Preferred way to define input shape
+        Embedding(input_dim=MAX_WORDS, output_dim=100),
+        SpatialDropout1D(0.2),
+        LSTM(100, dropout=0.2, recurrent_dropout=0.2),
+        Dense(1, activation=ACTIVATION)
+        ])
+
+        model.summary()
+
+        # Compile the model
+        model.compile(loss=LOSS, optimizer=RMSprop(), metrics=METRICS)
+
+        return model
+
+
+
+
+//D:\Projects\Hate Speech Classification\components\model_trainer.py
+import os 
+import sys
+import pickle
+import pandas as pd
+from logger import logging
+from constants import *
+from exception import CustomException
+from sklearn.model_selection import train_test_split
+from tensorflow.keras.preprocessing.text import Tokenizer
+from tensorflow.keras.utils import pad_sequences
+from ml.model import ModelArchitecture
+from entity.config_entity import ModelTrainerConfig
+from entity.artifact_entity import ModelTrainerArtifacts,DataTransformationArtifacts
+
+
+class ModelTrainer:
+    def __init__(self,data_transformation_artifacts: DataTransformationArtifacts,
+                model_trainer_config: ModelTrainerConfig):
+
+        self.data_transformation_artifacts = data_transformation_artifacts
+        self.model_trainer_config = model_trainer_config
+
+    
+    def spliting_data(self,csv_path):
+        try:
+            logging.info("Entered the spliting_data function")
+            logging.info("Reading the data")
+            df = pd.read_csv(csv_path, index_col=False)
+            logging.info("Splitting the data into x and y")
+            x = df[TWEET]
+            y = df[CLASS]
+
+            logging.info("Applying train_test_split on the data")
+            x_train,x_test,y_train,y_test = train_test_split(x,y, test_size=0.3,random_state = 42)
+            print(len(x_train),len(y_train))
+            print(len(x_test),len(y_test))
+            print(type(x_train),type(y_train))
+            logging.info("Exited the spliting the data function")
+            return x_train,x_test,y_train,y_test
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def tokenizing(self,x_train):
+        try:
+            logging.info("Applying tokenization on the data")
+            # Handle missing values and ensure all text is string
+            x_train = x_train.fillna("").astype(str)
+            tokenizer = Tokenizer(num_words=self.model_trainer_config.MAX_WORDS)
+            tokenizer.fit_on_texts(x_train)
+            sequences = tokenizer.texts_to_sequences(x_train)
+            logging.info(f"converting text to sequences: {sequences}")
+            sequences_matrix = pad_sequences(sequences,maxlen=self.model_trainer_config.MAX_LEN)
+            logging.info(f" The sequence matrix is: {sequences_matrix}")
+            return sequences_matrix,tokenizer
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+
+    
+    def initiate_model_trainer(self,) -> ModelTrainerArtifacts:
+        logging.info("Entered initiate_model_trainer method of ModelTrainer class")
+
+        """
+        Method Name :   initiate_model_trainer
+        Description :   This function initiates a model trainer steps
+        
+        Output      :   Returns model trainer artifact
+        On Failure  :   Write an exception log and then raise an exception
+        """
+
+        try:
+            logging.info("Entered the initiate_model_trainer function ")
+            x_train,x_test,y_train,y_test = self.spliting_data(csv_path=self.data_transformation_artifacts.transformed_data_path)
+            model_architecture = ModelArchitecture()   
+
+            model = model_architecture.get_model()
+
+
+
+            logging.info(f"Xtrain size is : {x_train.shape}")
+
+            logging.info(f"Xtest size is : {x_test.shape}")
+
+            sequences_matrix,tokenizer =self.tokenizing(x_train)
+
+
+            logging.info("Entered into model training")
+            model.fit(sequences_matrix, y_train, 
+                        batch_size=self.model_trainer_config.BATCH_SIZE, 
+                        epochs = self.model_trainer_config.EPOCH, 
+                        validation_split=self.model_trainer_config.VALIDATION_SPLIT, 
+                        )
+            logging.info("Model training finished")
+            with open('tokenizer.pickle', 'wb') as handle:
+                pickle.dump(tokenizer, handle, protocol=pickle.HIGHEST_PROTOCOL)
+            os.makedirs(self.model_trainer_config.TRAINED_MODEL_DIR,exist_ok=True)
+
+
+
+            logging.info("saving the model")
+            model.save(self.model_trainer_config.TRAINED_MODEL_PATH)
+            x_test.to_csv(self.model_trainer_config.X_TEST_DATA_PATH)
+            y_test.to_csv(self.model_trainer_config.Y_TEST_DATA_PATH)
+
+            x_train.to_csv(self.model_trainer_config.X_TRAIN_DATA_PATH)
+
+            model_trainer_artifacts = ModelTrainerArtifacts(
+                trained_model_path = self.model_trainer_config.TRAINED_MODEL_PATH,
+                x_test_path = self.model_trainer_config.X_TEST_DATA_PATH,
+                y_test_path = self.model_trainer_config.Y_TEST_DATA_PATH)
+            logging.info("Returning the ModelTrainerArtifacts")
+            return model_trainer_artifacts
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+
+//D:\Projects\Hate Speech Classification\template.sh
+#!/bin/bash
+# Creating directory 
+mkdir -p dataset
+mkdir -p artifacts
+mkdir -p constants
+mkdir -p components
+mkdir -p entity
+mkdir -p exception
+mkdir -p notebook
+mkdir -p logger
+mkdir -p pipelines
+mkdir -p ml
+
+
+# Creating files
+touch constants/__init__.py
+
+touch components/__init__.py
+touch components/data_ingestion.py
+touch components/data_transformation.py
+touch components/model_evaluation.py
+touch components/model_pusher.py
+touch components/model_trainer.py
+
+touch entity/__init__.py
+touch entity/artifact_entity.py
+touch entity/config_entity.py
+
+touch exception/__init__.py
+
+touch notebook/trials.ipynb
+
+touch logger/__init__.py
+
+touch pipelines/__init__.py
+touch pipelines/prediction_pipeline.py
+touch pipelines/train_pipeline.py
+
+touch ml/__init__.py
+touch ml/model.py
+
+
+
+touch requirements.txt
+touch setup.py
+touch Readme.md
+touch .env
+touch app.py
+
+touch Dockerfile
+
+echo "Directory and files created successfully!."
+
+//D:\Projects\Hate Speech Classification\components\data_transformation.py
+import os
+import re
+import sys
+import string
+import pandas as pd
+import nltk
+from nltk.corpus import stopwords
+nltk.download('stopwords')
+
+from sklearn.utils import resample
+from logger import logging 
+from exception import CustomException
+from entity.config_entity import DataTransformationConfig
+from entity.artifact_entity import DataIngestionArtifacts, DataTransformationArtifacts
+
+
+class DataTransformation:
+    def __init__(self, data_transformation_config: DataTransformationConfig, data_ingestion_artifacts: DataIngestionArtifacts):
+        self.data_transformation_config = data_transformation_config
+        self.data_ingestion_artifacts = data_ingestion_artifacts
+
+    def raw_data_cleaning(self):
+        try:
+            logging.info("Reading raw CSV data...")
+
+            csv_files = [f for f in os.listdir(self.data_ingestion_artifacts.data_file_path) if f.endswith('.csv')]
+            if not csv_files:
+                raise CustomException(f"No CSV files found in {self.data_ingestion_artifacts.data_file_path}", sys)
+            
+            csv_path = os.path.join(self.data_ingestion_artifacts.data_file_path, csv_files[0])
+            raw_data = pd.read_csv(csv_path)
+
+            logging.info(f"Initial shape: {raw_data.shape}. Dropping unused columns...")
+
+            # Drop unnecessary columns
+            raw_data.drop(self.data_transformation_config.DROP_COLUMNS, axis=self.data_transformation_config.AXIS,
+                          inplace=self.data_transformation_config.INPLACE)
+
+
+            # Optional: clean class values (if needed)
+            raw_data["class"] = raw_data["class"].replace({0: 1, 2: 0})  # ✅ safer syntax, no inplace
+
+            # Rename 'class' → 'label'
+            # raw_data.rename(columns={self.data_transformation_config.CLASS: self.data_transformation_config.LABEL}, inplace=True)
+
+            logging.info(f"Cleaned data shape: {raw_data.shape}")
+            return raw_data
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def data_cleaning(self, text):
+        try:
+            stemmer = nltk.SnowballStemmer("english")
+            stopword_set = set(stopwords.words('english'))
+
+            text = str(text).lower()
+            text = re.sub(r'\[.*?\]', '', text)
+            text = re.sub(r'https?://\S+|www\.\S+', '', text)
+            text = re.sub(r'<.*?>+', '', text)
+            text = re.sub(r'[%s]' % re.escape(string.punctuation), '', text)
+            text = re.sub(r'\n', '', text)
+            text = re.sub(r'\w*\d\w*', '', text)
+
+            # Corrected stopword removal
+            words = [word for word in text.split() if word not in stopword_set]
+            text = " ".join(words)
+
+            # Stemming
+            words = [stemmer.stem(word) for word in text.split()]
+            text = " ".join(words)
+
+            return text
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def balance_data(self, df: pd.DataFrame) -> pd.DataFrame:
+        try:
+            logging.info("Balancing data...")
+
+            majority_class = df[df[self.data_transformation_config.CLASS] == 1]
+            minority_class = df[df[self.data_transformation_config.CLASS] == 0]
+
+            majority_downsampled = resample(
+                majority_class,
+                replace=False,
+                n_samples=len(minority_class) + 500,
+                random_state=42
+            )
+
+            balanced_df = pd.concat([minority_class, majority_downsampled])
+            balanced_df = balanced_df.sample(frac=1, random_state=42).reset_index(drop=True)
+
+            logging.info(f"Balanced data shape: {balanced_df.shape}")
+            return balanced_df
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def initiate_data_transformation(self) -> DataTransformationArtifacts:
+        try:
+            logging.info("Initiating data transformation...")
+
+            df = self.raw_data_cleaning()
+            df = self.balance_data(df)
+
+            logging.info("Applying cleaning to 'tweet' column...")
+            df[self.data_transformation_config.TWEET] = df[self.data_transformation_config.TWEET].apply(self.data_cleaning)
+
+            df.dropna(subset=[self.data_transformation_config.TWEET], inplace=True)
+
+            os.makedirs(self.data_transformation_config.DATA_TRANSFORMATION_ARTIFACTS_DIR, exist_ok=True)
+            df.to_csv(self.data_transformation_config.TRANSFORMED_FILE_PATH, index=False)
+
+            logging.info(f"Saved transformed CSV to {self.data_transformation_config.TRANSFORMED_FILE_PATH}")
+
+            return DataTransformationArtifacts(
+                transformed_data_path=self.data_transformation_config.TRANSFORMED_FILE_PATH
+            )
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+
+//D:\Projects\Hate Speech Classification\components\data_ingestion.py
+import os
+import sys
+import pandas as pd
+from zipfile import ZipFile
+from logger import logging
+from exception import CustomException
+from entity.config_entity import DataIngestionConfig
+from entity.artifact_entity import DataIngestionArtifacts
+
+class DataIngestion:
+    def __init__(self, data_ingestion_config: DataIngestionConfig):
+        self.data_ingestion_config = data_ingestion_config
+
+    def unzip_dataset(self) -> DataIngestionArtifacts:
+        try:
+            logging.info("Starting unzip_dataset")
+
+            zip_path = self.data_ingestion_config.DATA_INGESTION_DATASET
+            unzip_dir = self.data_ingestion_config.DATA_INGESTION_ARTIFACTS_DIR
+
+            os.makedirs(unzip_dir, exist_ok=True)
+
+            with ZipFile(zip_path, 'r') as zip_ref:
+                zip_ref.extractall(unzip_dir)
+                logging.info(f"Extracted '{zip_path}' to '{unzip_dir}'")
+
+            logging.info("Completed unzip_dataset")
+
+            return DataIngestionArtifacts(data_file_path=unzip_dir)
+
+        except Exception as e:
+            logging.error(f"Exception occurred while unzipping data: {e}")
+            raise CustomException(e, sys) from e
+
+    def verify_data(self, data_dir: str) -> None:
+        """
+        Verify if the extracted data files contain the required columns.
+
+        Args:
+            data_dir (str): Directory where files are extracted.
+
+        Raises:
+            CustomException: If required columns are missing.
+        """
+        try:
+            logging.info(f"Verifying data in directory: {data_dir}")
+
+            # Assuming there is one CSV file in the directory; adjust if multiple
+            csv_files = [f for f in os.listdir(data_dir) if f.endswith('.csv')]
+
+            if not csv_files:
+                raise CustomException(f"No CSV files found in {data_dir}", sys)
+
+            # For simplicity, verify the first CSV file found
+            csv_path = os.path.join(data_dir, csv_files[0])
+            df = pd.read_csv(csv_path)
+
+            missing_cols = [col for col in self.data_ingestion_config.REQUIRED_COLUMNS if col not in df.columns]
+
+            if missing_cols:
+                raise CustomException(f"Missing required columns: {missing_cols}", sys)
+
+            logging.info(f"All required columns are present in {csv_path}")
+
+        except Exception as e:
+            logging.error(f"Data verification failed: {e}")
+            raise CustomException(e, sys) from e
+
+    def initiate_data_ingestion(self) -> DataIngestionArtifacts:
+        try:
+            logging.info("Starting data ingestion process")
+
+            artifacts = self.unzip_dataset()
+
+            self.verify_data(artifacts.data_file_path)
+
+            logging.info(f"Data ingestion completed with artifacts: {artifacts}")
+
+            return artifacts
+
+        except Exception as e:
+            logging.error(f"Exception in initiate_data_ingestion: {e}")
+            raise CustomException(e, sys) from e
+
+//D:\Projects\Hate Speech Classification\constants\__init__.py
+import os
+from datetime import datetime
+
+# Common constants
+ARTIFACTS_DIR = r"D:\Projects\Hate Speech Classification\artifacts"
+
+# Log constants
+LOG_DIR = "Log"
+LOG_FILE_NAME = "app.log"
+
+# Data Ingestion constants
+FILE_PATH = r"D:\Projects\Hate Speech Classification\dataset\labeled_data.csv.zip"
+DATA_INGESTION_ARTIFACTS_DIR = "DataIngestionArtifacts"
+REQUIRED_COLUMNS = [
+    "Unnamed: 0", "count", "hate_speech", "offensive_language", 
+    "neither", "class", "tweet"
+]
+
+# Data transformation constants 
+DATA_TRANSFORMATION_ARTIFACTS_DIR = 'DataTransformationArtifacts'
+TRANSFORMED_FILE_NAME = "final.csv"
+DATA_DIR = "data"
+ID = 'id'
+AXIS = 1
+INPLACE = True
+DROP_COLUMNS = ['Unnamed: 0','count','hate_speech','offensive_language','neither']
+CLASS = 'class'
+TWEET = 'tweet'
+
+# Model training constants
+MODEL_TRAINER_ARTIFACTS_DIR = 'ModelTrainerArtifacts'
+TRAINED_MODEL_DIR = 'trained_model'
+TRAINED_MODEL_NAME = 'model.h5'
+X_TEST_FILE_NAME = 'x_test.csv'
+Y_TEST_FILE_NAME = 'y_test.csv'
+
+X_TRAIN_FILE_NAME = 'x_train.csv'
+
+RANDOM_STATE = 42
+EPOCH = 2
+BATCH_SIZE = 128
+VALIDATION_SPLIT = 0.2
+
+MAX_WORDS = 11000
+MAX_LEN = 300
+LOSS = 'binary_crossentropy'
+METRICS = ['accuracy']
+ACTIVATION = 'sigmoid'
+
+# Model  Evaluation constants
+MODEL_EVALUATION_ARTIFACTS_DIR = 'ModelEvaluationArtifacts'
+MODEL_EVALUATION_ARTIFACTS_FILE = 'BestModel.txt'
+BEST_MODEL_DIR = "best_Model"
+MODEL_EVALUATION_FILE_NAME = 'loss.csv'
+
+
+//D:\Projects\Hate Speech Classification\entity\artifact_entity.py
+from dataclasses import dataclass
+from typing import List, Dict, Optional
+
+
+@dataclass
+class LoggerArtifacts:
+    LOG_FILE_PATH: str
+
+@dataclass
+class DataIngestionArtifacts:
+    data_file_path: str
+
+
+@dataclass
+class DataTransformationArtifacts:
+    transformed_data_path: str
+
+@dataclass
+class ModelTrainerArtifacts: 
+    trained_model_path:str
+    x_test_path: list
+    y_test_path: list
+
+@dataclass
+class ModelEvaluationArtifacts:
+    is_model_accepted: bool  
+    best_model_path: str
+
+
+
+
+//D:\Projects\Hate Speech Classification\entity\config_entity.py
+from dataclasses import dataclass
+from constants import *
+import os
+
+@dataclass
+class LoggerConfig:
+    def __init__(self):
+        self.LOG_DIR: str = os.path.join(os.getcwd(), ARTIFACTS_DIR, LOG_DIR)
+        self.LOG_FILE_PATH = os.path.join(self.LOG_DIR,LOG_FILE_NAME)
+
+
+@dataclass
+class DataIngestionConfig:
+    def __init__(self):
+        self.DATA_INGESTION_ARTIFACTS_DIR: str = os.path.join(os.getcwd(),ARTIFACTS_DIR,DATA_INGESTION_ARTIFACTS_DIR)
+        self.DATA_INGESTION_DATASET: str = FILE_PATH
+        self.REQUIRED_COLUMNS = REQUIRED_COLUMNS
+
+@dataclass
+class DataTransformationConfig:
+    def __init__(self):
+        self.DATA_TRANSFORMATION_ARTIFACTS_DIR: str = os.path.join(os.getcwd(),ARTIFACTS_DIR,DATA_TRANSFORMATION_ARTIFACTS_DIR)
+        self.TRANSFORMED_FILE_PATH = os.path.join(self.DATA_TRANSFORMATION_ARTIFACTS_DIR,TRANSFORMED_FILE_NAME)
+        self.ID = ID
+        self.AXIS = AXIS
+        self.INPLACE = INPLACE 
+        self.DROP_COLUMNS = DROP_COLUMNS
+        self.CLASS = CLASS
+        self.TWEET = TWEET 
+
+@dataclass
+class ModelTrainerConfig: 
+    def __init__(self):
+        self.TRAINED_MODEL_DIR: str = os.path.join(os.getcwd(),ARTIFACTS_DIR,MODEL_TRAINER_ARTIFACTS_DIR) 
+        self.TRAINED_MODEL_PATH = os.path.join(self.TRAINED_MODEL_DIR,TRAINED_MODEL_NAME)
+        self.X_TEST_DATA_PATH = os.path.join(self.TRAINED_MODEL_DIR, X_TEST_FILE_NAME)
+        self.Y_TEST_DATA_PATH = os.path.join(self.TRAINED_MODEL_DIR, Y_TEST_FILE_NAME)
+        self.X_TRAIN_DATA_PATH = os.path.join(self.TRAINED_MODEL_DIR, X_TRAIN_FILE_NAME)
+        self.MAX_WORDS = MAX_WORDS
+        self.MAX_LEN = MAX_LEN
+        self.LOSS = LOSS
+        self.METRICS = METRICS
+        self.ACTIVATION = ACTIVATION
+        self.CLASS = CLASS
+        self.TWEET = TWEET
+        self.RANDOM_STATE = RANDOM_STATE
+        self.EPOCH = EPOCH
+        self.BATCH_SIZE = BATCH_SIZE
+        self.VALIDATION_SPLIT = VALIDATION_SPLIT
+    
+class ModelEvaluationConfig: 
+    def __init__(self):
+        self.MODEL_EVALUATION_MODEL_DIR: str = os.path.join(os.getcwd(), ARTIFACTS_DIR, MODEL_EVALUATION_ARTIFACTS_DIR)
+        self.BEST_MODEL_DIR_PATH: str = os.path.join(self.MODEL_EVALUATION_MODEL_DIR, BEST_MODEL_DIR)
+        self.MODEL_EVALUATION_ARTIFACTS_FILE_PATH: str = os.path.join(self.MODEL_EVALUATION_MODEL_DIR, MODEL_EVALUATION_ARTIFACTS_FILE)
+
+
+
+
+
+//D:\Projects\Hate Speech Classification\pipelines\prediction_pipeline.py
+import os
+import sys
+import pickle
+import keras
+from tensorflow.keras.utils import pad_sequences
+
+from logger import logging
+from constants import *
+from exception import CustomException
+from components.data_transformation import DataTransformation
+from entity.config_entity import DataTransformationConfig
+from entity.artifact_entity import DataIngestionArtifacts
+
+
+class PredictionPipeline:
+    def __init__(self):
+        # Dummy DataIngestionArtifacts just to initialize DataTransformation
+        self.data_transformation = DataTransformation(data_transformation_config= DataTransformationConfig,data_ingestion_artifacts=DataIngestionArtifacts)
+
+    def get_best_model_path(self) -> str:
+        """
+        Reads the best model path from MODEL_EVALUATION_ARTIFACTS_FILE.
+        """
+        try:
+            logging.info("Reading best model path from MODEL_EVALUATION_ARTIFACTS_FILE")
+            evaluation_file_path = os.path.join(
+                os.getcwd(),
+                ARTIFACTS_DIR,
+                MODEL_EVALUATION_ARTIFACTS_DIR,
+                MODEL_EVALUATION_ARTIFACTS_FILE
+            )
+            with open(evaluation_file_path, "r") as file:
+                best_model_path = file.read().strip()
+            
+            if not os.path.exists(best_model_path):
+                raise FileNotFoundError(f"Model not found at {best_model_path}")
+            
+            logging.info(f"Best model path found: {best_model_path}")
+            return best_model_path
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def predict(self, best_model_path: str, text: str) -> str:
+        """
+        Loads model and tokenizer, cleans and encodes text, returns prediction.
+        """
+        logging.info("Running the predict function")
+        try:
+            model = keras.models.load_model(best_model_path)
+
+            with open('tokenizer.pickle', 'rb') as handle:
+                tokenizer = pickle.load(handle)
+
+            cleaned_text = self.data_transformation.data_cleaning(text)
+            text_seq = tokenizer.texts_to_sequences([cleaned_text])
+            padded_seq = pad_sequences(text_seq, maxlen=MAX_LEN)
+
+            prediction = model.predict(padded_seq)
+            logging.info(f"Prediction confidence: {prediction[0][0]}")
+
+            if prediction > 0.3:
+                return "hate"
+            else:
+                return "no hate"
+
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+    def run_pipeline(self, text: str) -> str:
+        """
+        Complete prediction pipeline.
+        """
+        logging.info("Entered the run_pipeline method of PredictionPipeline class")
+        try:
+            best_model_path = self.get_best_model_path()
+            prediction_result = self.predict(best_model_path, text)
+            logging.info("Exited the run_pipeline method of PredictionPipeline class")
+            return prediction_result
+        except Exception as e:
+            raise CustomException(e, sys) from e
+
+if __name__ == "__main__":
+    sample_text = "Your sample input text here"  # <-- Replace this with actual input
+    pipeline = PredictionPipeline()
+    result = pipeline.run_pipeline(sample_text)
+    print(f"Prediction: {result}")
+
